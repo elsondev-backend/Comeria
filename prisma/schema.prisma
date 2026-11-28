@@ -1,0 +1,944 @@
+// Comeria: modelo de dados
+// Convenções: valores em centavos (Int), quantidades em Decimal(14,3),
+// toda tabela de negócio tem tenantId e é sempre filtrada por ele.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ---------------------------------------------------------------------------
+// Empresa e acesso
+// ---------------------------------------------------------------------------
+
+model Tenant {
+  id                 String           @id @default(uuid())
+  nome               String
+  nomeFantasia       String?
+  cpfCnpj            String           @unique
+  inscricaoEstadual  String?
+  inscricaoMunicipal String?
+  regimeTributario   RegimeTributario @default(SIMPLES_NACIONAL)
+  email              String?
+  telefone           String?
+  fusoHorario        String           @default("America/Sao_Paulo")
+  endereco           Json?
+  // Chave Pix usada no Pix estático e na identificação do recebedor
+  chavePix           String?
+  cidadePix          String?
+  // Configurações gerais (lembretes, fidelidade, fiscal). Ver src/modules/empresa.
+  config             Json             @default("{}")
+  // Segredos criptografados (certificado A1, tokens de provedores)
+  segredos           String?
+  slug               String           @unique
+  createdAt          DateTime         @default(now())
+  updatedAt          DateTime         @updatedAt
+
+  usuarios Usuario[]
+}
+
+enum RegimeTributario {
+  MEI
+  SIMPLES_NACIONAL
+  LUCRO_PRESUMIDO
+  LUCRO_REAL
+}
+
+enum Papel {
+  DONO
+  GERENTE
+  ATENDENTE
+  TECNICO
+  FINANCEIRO
+}
+
+model Usuario {
+  id          String    @id @default(uuid())
+  tenantId    String
+  tenant      Tenant    @relation(fields: [tenantId], references: [id])
+  nome        String
+  email       String    @unique
+  senhaHash   String
+  papel       Papel     @default(ATENDENTE)
+  ativo       Boolean   @default(true)
+  ultimoLogin DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  funcionario   Funcionario?
+  refreshTokens RefreshToken[]
+
+  @@index([tenantId])
+}
+
+model RefreshToken {
+  id         String    @id @default(uuid())
+  usuarioId  String
+  usuario    Usuario   @relation(fields: [usuarioId], references: [id], onDelete: Cascade)
+  tokenHash  String    @unique
+  expiraEm   DateTime
+  revogadoEm DateTime?
+  createdAt  DateTime  @default(now())
+}
+
+model AuditLog {
+  id         String   @id @default(uuid())
+  tenantId   String
+  usuarioId  String?
+  acao       String
+  entidade   String
+  entidadeId String?
+  dados      Json?
+  createdAt  DateTime @default(now())
+
+  @@index([tenantId, entidade, entidadeId])
+  @@index([tenantId, createdAt])
+}
+
+// ---------------------------------------------------------------------------
+// Pessoas
+// ---------------------------------------------------------------------------
+
+model Cliente {
+  id             String    @id @default(uuid())
+  tenantId       String
+  nome           String
+  cpfCnpj        String?
+  email          String?
+  telefone       String? // E.164 sem +, ex.: 5511999998888
+  dataNascimento DateTime? @db.Date
+  endereco       Json?
+  observacoes    String?
+  // { whatsapp: {aceito, em, origem}, email: {...}, marketing: {...} }
+  consentimentos Json      @default("{}")
+  anonimizadoEm  DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+  deletedAt      DateTime?
+
+  @@unique([tenantId, cpfCnpj])
+  @@index([tenantId, nome])
+  @@index([tenantId, telefone])
+}
+
+model Fornecedor {
+  id          String    @id @default(uuid())
+  tenantId    String
+  nome        String
+  cpfCnpj     String?
+  email       String?
+  telefone    String?
+  contato     String?
+  endereco    Json?
+  observacoes String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  deletedAt   DateTime?
+
+  @@unique([tenantId, cpfCnpj])
+  @@index([tenantId, nome])
+}
+
+model Funcionario {
+  id              String    @id @default(uuid())
+  tenantId        String
+  nome            String
+  cpf             String?
+  email           String?
+  telefone        String?
+  cargo           String?
+  comissaoPercent Decimal   @default(0) @db.Decimal(5, 2)
+  ativo           Boolean   @default(true)
+  usuarioId       String?   @unique
+  usuario         Usuario?  @relation(fields: [usuarioId], references: [id])
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  deletedAt       DateTime?
+
+  servicos         FuncionarioServico[]
+  disponibilidades Disponibilidade[]
+  bloqueios        Bloqueio[]
+
+  @@unique([tenantId, cpf])
+  @@index([tenantId, nome])
+}
+
+// ---------------------------------------------------------------------------
+// Catálogo
+// ---------------------------------------------------------------------------
+
+model Categoria {
+  id       String        @id @default(uuid())
+  tenantId String
+  nome     String
+  tipo     TipoCategoria @default(PRODUTO)
+
+  produtos Produto[]
+  servicos Servico[]
+
+  @@unique([tenantId, nome, tipo])
+}
+
+enum TipoCategoria {
+  PRODUTO
+  SERVICO
+}
+
+model Produto {
+  id               String     @id @default(uuid())
+  tenantId         String
+  nome             String
+  descricao        String?
+  sku              String?
+  ean              String?
+  unidade          String     @default("UN")
+  categoriaId      String?
+  categoria        Categoria? @relation(fields: [categoriaId], references: [id])
+  precoVenda       Int
+  custo            Int        @default(0)
+  custoMedio       Int        @default(0)
+  estoqueMinimo    Decimal    @default(0) @db.Decimal(14, 3)
+  controlaEstoque  Boolean    @default(true)
+  // Fiscais
+  ncm              String?
+  cfop             String?
+  cest             String?
+  origem           Int        @default(0)
+  imagens          String[]   @default([])
+  ativo            Boolean    @default(true)
+  publicarCatalogo Boolean    @default(false)
+  createdAt        DateTime   @default(now())
+  updatedAt        DateTime   @updatedAt
+  deletedAt        DateTime?
+
+  saldos SaldoEstoque[]
+
+  @@unique([tenantId, sku])
+  @@index([tenantId, nome])
+}
+
+model Servico {
+  id               String     @id @default(uuid())
+  tenantId         String
+  nome             String
+  descricao        String?
+  categoriaId      String?
+  categoria        Categoria? @relation(fields: [categoriaId], references: [id])
+  preco            Int
+  duracaoMinutos   Int        @default(60)
+  // Dias até sugerir retorno ao cliente (ex.: corte a cada 30 dias). Null = sem lembrete.
+  cicloRetornoDias Int?
+  // Fiscais (NFS-e)
+  codigoServico    String? // item da LC 116
+  aliquotaIss      Decimal    @default(0) @db.Decimal(5, 2)
+  ativo            Boolean    @default(true)
+  publicarCatalogo Boolean    @default(false)
+  createdAt        DateTime   @default(now())
+  updatedAt        DateTime   @updatedAt
+  deletedAt        DateTime?
+
+  funcionarios FuncionarioServico[]
+
+  @@index([tenantId, nome])
+}
+
+model FuncionarioServico {
+  funcionarioId String
+  funcionario   Funcionario @relation(fields: [funcionarioId], references: [id], onDelete: Cascade)
+  servicoId     String
+  servico       Servico     @relation(fields: [servicoId], references: [id], onDelete: Cascade)
+
+  @@id([funcionarioId, servicoId])
+}
+
+// ---------------------------------------------------------------------------
+// Estoque
+// ---------------------------------------------------------------------------
+
+model Deposito {
+  id       String  @id @default(uuid())
+  tenantId String
+  nome     String
+  padrao   Boolean @default(false)
+
+  saldos SaldoEstoque[]
+
+  @@unique([tenantId, nome])
+}
+
+model SaldoEstoque {
+  id         String   @id @default(uuid())
+  tenantId   String
+  produtoId  String
+  produto    Produto  @relation(fields: [produtoId], references: [id])
+  depositoId String
+  deposito   Deposito @relation(fields: [depositoId], references: [id])
+  quantidade Decimal  @default(0) @db.Decimal(14, 3)
+  updatedAt  DateTime @updatedAt
+
+  @@unique([produtoId, depositoId])
+  @@index([tenantId])
+}
+
+enum TipoMovimento {
+  ENTRADA
+  SAIDA
+  AJUSTE
+  TRANSFERENCIA_SAIDA
+  TRANSFERENCIA_ENTRADA
+}
+
+model MovimentoEstoque {
+  id            String        @id @default(uuid())
+  tenantId      String
+  produtoId     String
+  depositoId    String
+  tipo          TipoMovimento
+  // positiva para entrada, negativa para saída
+  quantidade    Decimal       @db.Decimal(14, 3)
+  saldoApos     Decimal       @db.Decimal(14, 3)
+  custoUnitario Int?
+  origem        String // ex.: VENDA, COMPRA, AJUSTE, TRANSFERENCIA, OS, DEVOLUCAO
+  origemId      String?
+  observacao    String?
+  usuarioId     String?
+  createdAt     DateTime      @default(now())
+
+  @@index([tenantId, produtoId, createdAt])
+}
+
+// ---------------------------------------------------------------------------
+// Compras e cotação
+// ---------------------------------------------------------------------------
+
+enum StatusCotacao {
+  RASCUNHO
+  ENVIADA
+  FINALIZADA
+  CANCELADA
+}
+
+model CotacaoCompra {
+  id            String        @id @default(uuid())
+  tenantId      String
+  numero        Int
+  status        StatusCotacao @default(RASCUNHO)
+  observacoes   String?
+  prazoResposta DateTime?
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+
+  itens        ItemCotacao[]
+  fornecedores CotacaoFornecedor[]
+
+  @@unique([tenantId, numero])
+}
+
+model ItemCotacao {
+  id         String        @id @default(uuid())
+  cotacaoId  String
+  cotacao    CotacaoCompra @relation(fields: [cotacaoId], references: [id], onDelete: Cascade)
+  produtoId  String
+  quantidade Decimal       @db.Decimal(14, 3)
+}
+
+model CotacaoFornecedor {
+  id               String        @id @default(uuid())
+  cotacaoId        String
+  cotacao          CotacaoCompra @relation(fields: [cotacaoId], references: [id], onDelete: Cascade)
+  fornecedorId     String
+  token            String        @unique
+  enviadaEm        DateTime?
+  respondidaEm     DateTime?
+  // [{ itemId, precoUnitario, prazoEntregaDias }]
+  resposta         Json?
+  valorTotal       Int?
+  prazoEntregaDias Int?
+  vencedora        Boolean       @default(false)
+
+  @@unique([cotacaoId, fornecedorId])
+}
+
+enum StatusPedidoCompra {
+  ABERTO
+  RECEBIDO
+  CANCELADO
+}
+
+model PedidoCompra {
+  id           String             @id @default(uuid())
+  tenantId     String
+  numero       Int
+  fornecedorId String
+  cotacaoId    String?
+  status       StatusPedidoCompra @default(ABERTO)
+  valorTotal   Int                @default(0)
+  // [{ produtoId, quantidade, precoUnitario }]
+  itens        Json
+  recebidoEm   DateTime?
+  // Chave da NF-e de entrada importada (evita importar duas vezes)
+  chaveNfe     String?
+  createdAt    DateTime           @default(now())
+  updatedAt    DateTime           @updatedAt
+
+  @@unique([tenantId, numero])
+  @@unique([tenantId, chaveNfe])
+}
+
+// ---------------------------------------------------------------------------
+// Documento comercial: orçamento, ordem de serviço, venda
+// ---------------------------------------------------------------------------
+
+enum StatusOrcamento {
+  RASCUNHO
+  ENVIADO
+  APROVADO
+  RECUSADO
+  EXPIRADO
+  CONVERTIDO
+}
+
+model Orcamento {
+  id            String          @id @default(uuid())
+  tenantId      String
+  numero        Int
+  clienteId     String
+  funcionarioId String?
+  status        StatusOrcamento @default(RASCUNHO)
+  validoAte     DateTime        @db.Date
+  observacoes   String?
+  subtotal      Int             @default(0)
+  desconto      Int             @default(0)
+  total         Int             @default(0)
+  tokenPublico  String          @unique
+  enviadoEm     DateTime?
+  respondidoEm  DateTime?
+  followupEm    DateTime?
+  createdAt     DateTime        @default(now())
+  updatedAt     DateTime        @updatedAt
+
+  itens ItemDocumento[]
+
+  @@unique([tenantId, numero])
+  @@index([tenantId, status])
+}
+
+enum StatusOS {
+  ABERTA
+  EM_EXECUCAO
+  AGUARDANDO_PECA
+  CONCLUIDA
+  ENTREGUE
+  CANCELADA
+}
+
+model OrdemServico {
+  id              String    @id @default(uuid())
+  tenantId        String
+  numero          Int
+  clienteId       String
+  funcionarioId   String?
+  orcamentoId     String?
+  agendamentoId   String?
+  status          StatusOS  @default(ABERTA)
+  descricao       String?
+  equipamento     String?
+  checklist       Json      @default("[]")
+  fotos           String[]  @default([])
+  assinatura      String?
+  previsaoEntrega DateTime?
+  concluidaEm     DateTime?
+  subtotal        Int       @default(0)
+  desconto        Int       @default(0)
+  total           Int       @default(0)
+  vendaId         String?   @unique
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  itens ItemDocumento[]
+
+  @@unique([tenantId, numero])
+  @@index([tenantId, status])
+}
+
+enum StatusVenda {
+  ABERTA
+  FINALIZADA
+  CANCELADA
+}
+
+model Venda {
+  id            String      @id @default(uuid())
+  tenantId      String
+  numero        Int
+  clienteId     String?
+  funcionarioId String?
+  orcamentoId   String?
+  depositoId    String?
+  status        StatusVenda @default(ABERTA)
+  subtotal      Int         @default(0)
+  desconto      Int         @default(0)
+  total         Int         @default(0)
+  observacoes   String?
+  finalizadaEm  DateTime?
+  canceladaEm   DateTime?
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+
+  itens ItemDocumento[]
+
+  @@unique([tenantId, numero])
+  @@index([tenantId, status, finalizadaEm])
+}
+
+model ItemDocumento {
+  id             String        @id @default(uuid())
+  tenantId       String
+  orcamentoId    String?
+  orcamento      Orcamento?    @relation(fields: [orcamentoId], references: [id], onDelete: Cascade)
+  ordemServicoId String?
+  ordemServico   OrdemServico? @relation(fields: [ordemServicoId], references: [id], onDelete: Cascade)
+  vendaId        String?
+  venda          Venda?        @relation(fields: [vendaId], references: [id], onDelete: Cascade)
+  produtoId      String?
+  servicoId      String?
+  descricao      String
+  quantidade     Decimal       @db.Decimal(14, 3)
+  precoUnitario  Int
+  desconto       Int           @default(0)
+  total          Int
+  funcionarioId  String?
+  ordem          Int           @default(0)
+}
+
+// Numeração sequencial por tenant (orçamento, OS, venda, cotação, pedido)
+model Sequencia {
+  tenantId String
+  nome     String
+  valor    Int    @default(0)
+
+  @@id([tenantId, nome])
+}
+
+// ---------------------------------------------------------------------------
+// Agenda
+// ---------------------------------------------------------------------------
+
+enum StatusAgendamento {
+  PENDENTE
+  CONFIRMADO
+  CONCLUIDO
+  FALTOU
+  CANCELADO
+}
+
+model Agendamento {
+  id            String            @id @default(uuid())
+  tenantId      String
+  clienteId     String
+  servicoId     String
+  funcionarioId String
+  inicio        DateTime
+  fim           DateTime
+  status        StatusAgendamento @default(PENDENTE)
+  origem        String            @default("BALCAO") // BALCAO, WHATSAPP, LINK, API
+  observacoes   String?
+  confirmadoEm  DateTime?
+  canceladoEm   DateTime?
+  concluidoEm   DateTime?
+  createdAt     DateTime          @default(now())
+  updatedAt     DateTime          @updatedAt
+
+  @@index([tenantId, funcionarioId, inicio])
+  @@index([tenantId, clienteId])
+}
+
+// Janela semanal de trabalho do funcionário (horário local do tenant)
+model Disponibilidade {
+  id            String      @id @default(uuid())
+  funcionarioId String
+  funcionario   Funcionario @relation(fields: [funcionarioId], references: [id], onDelete: Cascade)
+  diaSemana     Int // 0 = domingo ... 6 = sábado
+  inicio        String // "08:00"
+  fim           String // "12:00"
+}
+
+model Bloqueio {
+  id            String      @id @default(uuid())
+  funcionarioId String
+  funcionario   Funcionario @relation(fields: [funcionarioId], references: [id], onDelete: Cascade)
+  inicio        DateTime
+  fim           DateTime
+  motivo        String?
+}
+
+// ---------------------------------------------------------------------------
+// Financeiro
+// ---------------------------------------------------------------------------
+
+model ContaFinanceira {
+  id           String  @id @default(uuid())
+  tenantId     String
+  nome         String
+  tipo         String  @default("CAIXA") // CAIXA, BANCO, CARTEIRA_DIGITAL
+  saldoInicial Int     @default(0)
+  padrao       Boolean @default(false)
+
+  @@unique([tenantId, nome])
+}
+
+model CategoriaFinanceira {
+  id       String         @id @default(uuid())
+  tenantId String
+  nome     String
+  tipo     TipoLancamento
+
+  @@unique([tenantId, nome, tipo])
+}
+
+enum TipoLancamento {
+  RECEBER
+  PAGAR
+}
+
+enum StatusLancamento {
+  ABERTO
+  PAGO
+  CANCELADO
+}
+
+model Lancamento {
+  id                    String           @id @default(uuid())
+  tenantId              String
+  tipo                  TipoLancamento
+  descricao             String
+  clienteId             String?
+  fornecedorId          String?
+  categoriaFinanceiraId String?
+  contaFinanceiraId     String?
+  origem                String? // VENDA, COMPRA, COMISSAO, MANUAL
+  origemId              String?
+  parcela               Int              @default(1)
+  totalParcelas         Int              @default(1)
+  valor                 Int
+  valorPago             Int              @default(0)
+  vencimento            DateTime         @db.Date
+  pagoEm                DateTime?
+  formaPagamento        String? // PIX, CARTAO_CREDITO, CARTAO_DEBITO, DINHEIRO, BOLETO, TRANSFERENCIA
+  status                StatusLancamento @default(ABERTO)
+  ultimaCobrancaEm      DateTime?
+  createdAt             DateTime         @default(now())
+  updatedAt             DateTime         @updatedAt
+
+  pagamentos Pagamento[]
+
+  @@index([tenantId, tipo, status, vencimento])
+  @@index([tenantId, origem, origemId])
+}
+
+enum MeioPagamento {
+  PIX
+  CARTAO_CREDITO
+  LINK
+}
+
+enum StatusPagamento {
+  PENDENTE
+  CONFIRMADO
+  FALHOU
+  EXPIRADO
+  ESTORNADO
+}
+
+model Pagamento {
+  id             String          @id @default(uuid())
+  tenantId       String
+  lancamentoId   String
+  lancamento     Lancamento      @relation(fields: [lancamentoId], references: [id])
+  meio           MeioPagamento
+  provedor       String
+  provedorId     String? // txid, id do gateway
+  valor          Int
+  parcelas       Int             @default(1)
+  taxa           Int             @default(0)
+  status         StatusPagamento @default(PENDENTE)
+  pixCopiaECola  String?
+  qrCodeBase64   String?
+  linkPagamento  String?
+  expiraEm       DateTime?
+  confirmadoEm   DateTime?
+  idempotencyKey String?
+  dados          Json?
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@unique([provedor, provedorId])
+  @@index([tenantId, status])
+}
+
+model WebhookRecebido {
+  id           String    @id @default(uuid())
+  provedor     String
+  evento       String?
+  payload      Json
+  processado   Boolean   @default(false)
+  tentativas   Int       @default(0)
+  erro         String?
+  processadoEm DateTime?
+  createdAt    DateTime  @default(now())
+
+  @@index([processado, createdAt])
+}
+
+// ---------------------------------------------------------------------------
+// Fiscal
+// ---------------------------------------------------------------------------
+
+enum TipoNota {
+  NFE
+  NFCE
+  NFSE
+}
+
+enum StatusNota {
+  PROCESSANDO
+  AUTORIZADA
+  REJEITADA
+  CANCELADA
+}
+
+model NotaFiscal {
+  id          String     @id @default(uuid())
+  tenantId    String
+  tipo        TipoNota
+  vendaId     String?
+  clienteId   String?
+  status      StatusNota @default(PROCESSANDO)
+  provedor    String
+  referencia  String     @unique
+  numero      String?
+  serie       String?
+  chave       String?
+  protocolo   String?
+  valorTotal  Int
+  mensagem    String?
+  xmlPath     String?
+  pdfPath     String?
+  emitidaEm   DateTime?
+  canceladaEm DateTime?
+  payload     Json?
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+
+  @@index([tenantId, status])
+  @@index([tenantId, vendaId])
+}
+
+// ---------------------------------------------------------------------------
+// Comunicação
+// ---------------------------------------------------------------------------
+
+enum Canal {
+  WHATSAPP
+  EMAIL
+}
+
+model ModeloMensagem {
+  id            String   @id @default(uuid())
+  tenantId      String
+  chave         String // ex.: lembrete_agendamento
+  canal         Canal
+  assunto       String?
+  corpo         String // com variáveis {{cliente.nome}}
+  // nome do modelo aprovado na Meta, quando o canal é WhatsApp
+  modeloExterno String?
+  idioma        String   @default("pt_BR")
+  ativo         Boolean  @default(true)
+  updatedAt     DateTime @updatedAt
+
+  @@unique([tenantId, chave, canal])
+}
+
+model Conversa {
+  id               String    @id @default(uuid())
+  tenantId         String
+  clienteId        String?
+  canal            Canal     @default(WHATSAPP)
+  contato          String // telefone ou email
+  atribuidaA       String? // usuarioId
+  ultimaMensagemEm DateTime?
+  ultimaEntradaEm  DateTime? // janela de 24h do WhatsApp
+  // estado do fluxo automático, ex.: { aguardando: "FEEDBACK", referencia: "..." }
+  contexto         Json      @default("{}")
+  naoLidas         Int       @default(0)
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  mensagens Mensagem[]
+
+  @@unique([tenantId, canal, contato])
+}
+
+enum DirecaoMensagem {
+  ENTRADA
+  SAIDA
+}
+
+enum StatusMensagem {
+  PENDENTE
+  ENVIADA
+  ENTREGUE
+  LIDA
+  FALHOU
+  RECEBIDA
+}
+
+model Mensagem {
+  id         String          @id @default(uuid())
+  tenantId   String
+  conversaId String
+  conversa   Conversa        @relation(fields: [conversaId], references: [id], onDelete: Cascade)
+  direcao    DirecaoMensagem
+  texto      String?
+  anexo      Json?
+  status     StatusMensagem  @default(PENDENTE)
+  externoId  String?         @unique
+  erro       String?
+  usuarioId  String?
+  createdAt  DateTime        @default(now())
+
+  @@index([conversaId, createdAt])
+}
+
+enum StatusNotificacao {
+  AGENDADA
+  ENVIADA
+  FALHOU
+  CANCELADA
+}
+
+// Fila persistente de mensagens a enviar (lembretes, cobranças, feedback, orçamentos)
+model Notificacao {
+  id           String            @id @default(uuid())
+  tenantId     String
+  canal        Canal
+  destino      String
+  chaveModelo  String
+  variaveis    Json              @default("{}")
+  anexos       Json?
+  clienteId    String?
+  referencia   String? // ex.: agendamento:<id>
+  agendadaPara DateTime
+  status       StatusNotificacao @default(AGENDADA)
+  tentativas   Int               @default(0)
+  erro         String?
+  enviadaEm    DateTime?
+  createdAt    DateTime          @default(now())
+
+  @@unique([tenantId, referencia, chaveModelo])
+  @@index([status, agendadaPara])
+}
+
+// ---------------------------------------------------------------------------
+// Relacionamento: feedback e fidelidade
+// ---------------------------------------------------------------------------
+
+model Feedback {
+  id             String    @id @default(uuid())
+  tenantId       String
+  clienteId      String
+  ordemServicoId String?
+  agendamentoId  String?
+  funcionarioId  String?
+  servicoId      String?
+  nota           Int? // 1 a 5
+  comentario     String?
+  canal          Canal     @default(WHATSAPP)
+  solicitadoEm   DateTime  @default(now())
+  respondidoEm   DateTime?
+
+  @@index([tenantId, respondidoEm])
+}
+
+model MovimentoPontos {
+  id            String    @id @default(uuid())
+  tenantId      String
+  clienteId     String
+  pontos        Int // positivo = crédito, negativo = débito
+  saldoRestante Int       @default(0) // para créditos: quanto ainda não foi usado/expirado
+  motivo        String // COMPRA, RESGATE, EXPIRACAO, AJUSTE, ANIVERSARIO
+  origemId      String?
+  expiraEm      DateTime?
+  createdAt     DateTime  @default(now())
+
+  @@index([tenantId, clienteId])
+  @@index([tenantId, expiraEm])
+}
+
+model Recompensa {
+  id            String  @id @default(uuid())
+  tenantId      String
+  nome          String
+  descricao     String?
+  pontos        Int
+  // desconto em centavos ou produto/serviço gratuito
+  valorDesconto Int?
+  produtoId     String?
+  servicoId     String?
+  ativo         Boolean @default(true)
+}
+
+model Resgate {
+  id           String    @id @default(uuid())
+  tenantId     String
+  clienteId    String
+  recompensaId String
+  pontos       Int
+  codigo       String    @unique
+  usadoEm      DateTime?
+  createdAt    DateTime  @default(now())
+}
+
+// ---------------------------------------------------------------------------
+// Marketing
+// ---------------------------------------------------------------------------
+
+model ContaRedeSocial {
+  id        String  @id @default(uuid())
+  tenantId  String
+  rede      String // INSTAGRAM, FACEBOOK
+  nome      String
+  externoId String?
+  ativo     Boolean @default(true)
+}
+
+enum StatusPublicacao {
+  RASCUNHO
+  AGENDADA
+  PUBLICADA
+  FALHOU
+}
+
+model Publicacao {
+  id          String           @id @default(uuid())
+  tenantId    String
+  texto       String
+  midias      String[]         @default([])
+  redes       String[] // INSTAGRAM, FACEBOOK
+  produtoIds  String[]         @default([])
+  servicoIds  String[]         @default([])
+  status      StatusPublicacao @default(RASCUNHO)
+  agendarPara DateTime?
+  publicadaEm DateTime?
+  resultado   Json?
+  metricas    Json?
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+
+  @@index([status, agendarPara])
+}
